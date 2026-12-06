@@ -378,7 +378,14 @@ def write_slice(info: WavInfo, start: int, end: int, out_path: str):
         w.writeframes(data)
 
 
-def export_segments(info: WavInfo, segments, out_dir: str, progress=None) -> list:
+def export_segments(info: WavInfo, segments, out_dir: str, progress=None,
+                    write_csv: bool = True,
+                    meta_dir: str = None) -> list:
+    """把片段写成 wav。
+
+    write_csv=False 时不写 segments.csv（训练目录只想要纯 wav 时用）。
+    meta_dir 默认就是 out_dir；给了别的目录就把 csv 挪过去。
+    """
     os.makedirs(out_dir, exist_ok=True)
     stem = _safe_name(os.path.splitext(os.path.basename(info.path))[0])
     written = []
@@ -391,15 +398,40 @@ def export_segments(info: WavInfo, segments, out_dir: str, progress=None) -> lis
         if progress:
             progress((i + 1) / float(max(1, total)), i + 1, total)
 
-    csv_path = os.path.join(out_dir, "segments.csv")
-    with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
-        cw = csv.writer(f)
-        cw.writerow(["index", "file", "start_sec", "end_sec", "duration_sec"])
-        sr = float(info.framerate)
-        for i, (name, s, e) in enumerate(written, 1):
-            cw.writerow([i, name, "%.3f" % (s / sr), "%.3f" % (e / sr),
-                         "%.3f" % ((e - s) / sr)])
+    if write_csv:
+        csv_dir = meta_dir or out_dir
+        os.makedirs(csv_dir, exist_ok=True)
+        csv_path = os.path.join(csv_dir, "segments.csv")
+        with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
+            cw = csv.writer(f)
+            cw.writerow(["index", "file", "start_sec", "end_sec", "duration_sec"])
+            sr = float(info.framerate)
+            for i, (name, s, e) in enumerate(written, 1):
+                cw.writerow([i, name, "%.3f" % (s / sr), "%.3f" % (e / sr),
+                             "%.3f" % ((e - s) / sr)])
     return written
+
+
+def clean_meta_files(out_dir: str) -> list:
+    """删掉输出目录里的 csv 和工程文件，只留 wav。返回删掉的文件名。"""
+    removed = []
+    if not os.path.isdir(out_dir):
+        return removed
+    try:
+        entries = os.listdir(out_dir)
+    except OSError:
+        return removed
+    for fn in entries:
+        low = fn.lower()
+        if low == "segments.csv" or low.endswith(PROJECT_SUFFIX):
+            p = os.path.join(out_dir, fn)
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+                    removed.append(fn)
+            except OSError:
+                pass
+    return removed
 
 
 def save_project(info: WavInfo, segments, out_dir: str, params: dict, path: str = None):
@@ -477,7 +509,6 @@ def run_cli(args) -> int:
                 rc = 1
                 continue
             out_dir = segment_dir_for(f, args.out)
-            written = export_segments(an.info, segs, out_dir)
             params = {
                 "threshold_db": args.threshold_db,
                 "min_silence_ms": args.min_silence_ms,
@@ -485,9 +516,17 @@ def run_cli(args) -> int:
                 "max_length_ms": args.max_length_ms,
                 "pad_ms": args.pad_ms,
             }
-            save_project(an.info, segs, out_dir, params)
+            if args.keep_meta:
+                written = export_segments(an.info, segs, out_dir, write_csv=True)
+                save_project(an.info, segs, out_dir, params)
+                note = "（保留工程文件与 segments.csv）"
+            else:
+                written = export_segments(an.info, segs, out_dir, write_csv=False)
+                removed = clean_meta_files(out_dir)
+                note = "（已清理 %d 个辅助文件）" % len(removed) if removed else ""
             total = sum(e - s for s, e in segs) / float(an.info.framerate)
-            print("    -> %d 句，有效时长 %.1fs，输出 %s" % (len(written), total, out_dir))
+            print("    -> %d 句，有效时长 %.1fs，输出 %s%s"
+                  % (len(written), total, out_dir, note))
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write("    失败：%s\n" % exc)
             rc = 1
@@ -550,6 +589,7 @@ class App:
         self.project_path = None
         self.tmp_wav = os.path.join(tempfile.gettempdir(), "wavslicer_preview.wav")
         self._playing = False
+        self._pan = None
         self._dirty = False
 
         root.title(APP_NAME)
@@ -580,6 +620,11 @@ class App:
         ttk.Button(bar, text="保存工程", command=self.save_proj).pack(side="left", padx=2)
         self.btn_folder = ttk.Button(bar, text="打开输出文件夹", command=self.open_folder)
         self.btn_folder.pack(side="left", padx=2)
+
+        # 导出后要不要留 csv 和工程文件（默认不留，训练目录只要 wav）
+        self.var_keep_meta = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="导出后保留工程文件", variable=self.var_keep_meta).pack(
+            side="left", padx=(10, 2))
 
         # 参数区
         pf = ttk.LabelFrame(self.root, text="切分参数", padding=(8, 4))
@@ -640,6 +685,9 @@ class App:
         self.canvas.bind("<Double-Button-1>", self.on_double)
         self.canvas.bind("<MouseWheel>", self.on_wheel)
         self.canvas.bind("<Shift-MouseWheel>", self.on_shift_wheel)
+        self.canvas.bind("<Button-3>", self.on_pan_start)
+        self.canvas.bind("<B3-Motion>", self.on_pan)
+        self.canvas.bind("<ButtonRelease-3>", self.on_pan_end)
 
         # 先占住底部两条，canvas 最后 pack 吃掉剩余空间，否则窄屏下会被挤掉
         act = ttk.Frame(left)
@@ -895,6 +943,30 @@ class App:
         na = max(0, min(self.info.nframes - span, a + shift))
         self.view = (na, na + span)
         self.redraw()
+
+    # ---- 右键拖动平移视图 ----
+    def on_pan_start(self, event):
+        if not self.info:
+            return
+        self._pan = {"x": event.x, "view": self.view}
+        self.canvas.configure(cursor="fleur")
+
+    def on_pan(self, event):
+        if not self.info or not getattr(self, "_pan", None):
+            return
+        a, b = self._pan["view"]
+        span = b - a
+        width = max(1, self.canvas.winfo_width())
+        # 鼠标往右拖 -> 视图往左移（跟手）
+        delta = int((self._pan["x"] - event.x) / float(width) * span)
+        na = max(0, min(self.info.nframes - span, a + delta))
+        self.view = (na, na + span)
+        self.redraw()
+
+    def on_pan_end(self, _event):
+        if getattr(self, "_pan", None):
+            self._pan = None
+            self.canvas.configure(cursor="")
 
     def _s2x(self, sample, width=None):
         if width is None:
@@ -1268,19 +1340,28 @@ class App:
             return
         self.stop_play()
         out_dir = self.out_dir or segment_dir_for(self.info.path)
+        keep_meta = bool(self.var_keep_meta.get())
         self.say("正在导出 %d 段到 %s ..." % (len(self.segments), out_dir))
         try:
-            export_segments(self.info, self.segments, out_dir)
-            self.project_path = save_project(self.info, self.segments, out_dir, self._params())
+            if keep_meta:
+                export_segments(self.info, self.segments, out_dir, write_csv=True)
+                self.project_path = save_project(self.info, self.segments, out_dir, self._params())
+                extra = "工程文件和 segments.csv 已保留"
+            else:
+                # 训练目录只要 wav：不写 csv，写完顺手清掉旧工程文件
+                export_segments(self.info, self.segments, out_dir, write_csv=False)
+                removed = clean_meta_files(out_dir)
+                self.project_path = None
+                extra = "已清理 %d 个辅助文件" % len(removed) if removed else "未产生辅助文件"
             self.out_dir = out_dir
             self._dirty = False
-            self.say("导出完成：%d 段 → %s" % (len(self.segments), out_dir))
+            self.say("导出完成：%d 段 → %s（%s）" % (len(self.segments), out_dir, extra))
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("导出失败", str(exc))
             self.say("导出失败")
             return
-        messagebox.showinfo("完成", "%d 段已导出到：\n%s\n\n工程文件：\n%s" %
-                            (len(self.segments), out_dir, os.path.basename(self.project_path)))
+        messagebox.showinfo("完成", "%d 段已导出到：\n%s\n\n%s" %
+                            (len(self.segments), out_dir, extra))
 
     def save_proj(self):
         if not self.info:
@@ -1318,6 +1399,7 @@ class App:
         if not out_root:
             return
         p = self._params()
+        keep_meta = bool(self.var_keep_meta.get())
         ok, fail = 0, []
         for i, f in enumerate(paths, 1):
             self.say("批量处理 %d/%d：%s" % (i, len(paths), os.path.basename(f)))
@@ -1330,8 +1412,12 @@ class App:
                     fail.append((f, "没检测到语音"))
                     continue
                 out_dir = segment_dir_for(f, out_root)
-                export_segments(an.info, segs, out_dir)
-                save_project(an.info, segs, out_dir, p)
+                if keep_meta:
+                    export_segments(an.info, segs, out_dir, write_csv=True)
+                    save_project(an.info, segs, out_dir, p)
+                else:
+                    export_segments(an.info, segs, out_dir, write_csv=False)
+                    clean_meta_files(out_dir)
                 ok += 1
             except Exception as exc:  # noqa: BLE001
                 fail.append((f, str(exc)))
@@ -1380,6 +1466,8 @@ def build_parser():
     ap.add_argument("--min-length-ms", type=float, default=DEFAULTS["min_length_ms"])
     ap.add_argument("--max-length-ms", type=float, default=DEFAULTS["max_length_ms"])
     ap.add_argument("--pad-ms", type=float, default=DEFAULTS["pad_ms"])
+    ap.add_argument("--keep-meta", action="store_true",
+                    help="保留 segments.csv 和工程文件（默认导出后清理，只留 wav）")
     return ap
 
 

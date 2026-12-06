@@ -115,16 +115,26 @@ def main():
     app.zoom_all()
     root.update()
 
-    # 导出
+    # 导出：默认模式（不勾选保留）——只该剩 wav
     out = os.path.join("_tmp/edge", "gui_out")
     app.out_dir = out
+    app.var_keep_meta.set(False)
     app.export_all()
     root.update()
-    wavs = [f for f in os.listdir(out) if f.lower().endswith(".wav")] if os.path.isdir(out) else []
+    entries = os.listdir(out) if os.path.isdir(out) else []
+    wavs = [f for f in entries if f.lower().endswith(".wav")]
+    others = [f for f in entries if not f.lower().endswith(".wav")]
     ok(len(wavs) == len(app.segments), "导出 %d 个 wav (期望 %d)" % (len(wavs), len(app.segments)))
-    ok(os.path.isfile(os.path.join(out, "segments.csv")), "导出 segments.csv")
-    proj = [f for f in os.listdir(out) if f.endswith(W.PROJECT_SUFFIX)]
-    ok(len(proj) == 1, "写出工程文件")
+    ok(others == [], "默认导出后没有遗留辅助文件 (实际: %s)" % others)
+
+    # 再导出一次，勾选保留 -> csv 和工程文件都在
+    app.var_keep_meta.set(True)
+    app.export_all()
+    root.update()
+    entries = os.listdir(out)
+    ok("segments.csv" in entries, "勾选保留后有 segments.csv")
+    proj = [f for f in entries if f.endswith(W.PROJECT_SUFFIX)]
+    ok(len(proj) == 1, "勾选保留后有工程文件")
 
     # 工程往返
     segs_before = [list(s) for s in app.segments]
@@ -142,6 +152,15 @@ def main():
     app.redraw()
     root.update()
     ok(len(app.segments) == len(segs_before), "载入工程后段数一致")
+
+    # 从保留切回默认：旧辅助文件应被清掉
+    app.out_dir = out          # 载入工程会重置 out_dir，这里显式指回同一目录
+    app.var_keep_meta.set(False)
+    app.export_all()
+    root.update()
+    entries = os.listdir(out)
+    leftovers = [f for f in entries if not f.lower().endswith(".wav")]
+    ok(leftovers == [], "改回默认导出会清掉旧辅助文件 (残留: %s)" % leftovers)
 
     # 试听路径（不真的有声音，只验证写临时文件不炸）
     if W.winsound is not None:

@@ -48,8 +48,8 @@ python wav_slicer.py 录音.wav      # 直接打开这个文件
 1. **打开音频** — 自动分析并切分，波形上出现绿色分割线
 2. **微调参数** — 上排是切分参数，改完按回车或点「重新自动切分」
 3. **手改** — 波形上拖边界 / 删段 / 合并 / 拆分 / 试听
-4. **导出全部** — 得到 `原名_0001.wav` … 加 `segments.csv` 和工程文件
-5. 以后想再改 — **打开工程** → 选那个 `.segments.json`
+4. **导出全部** — 得到 `原名_0001.wav` …（默认目录里只有 wav）
+5. 以后想再改 — 勾选「导出后保留工程文件」再导一次，然后 **打开工程** → 选那个 `.segments.json`
 
 ### 命令行批量
 
@@ -62,10 +62,13 @@ python wav_slicer.py --auto ./素材 -o ./切好
 
 # 调整参数
 python wav_slicer.py --auto 录音.wav -o ./切好 --min-silence-ms 250 --max-length-ms 8000
+
+# 保留工程文件（默认导出后会清理 csv 和 json）
+python wav_slicer.py --auto 录音.wav -o ./切好 --keep-meta
 ```
 
-批量模式下每个文件输出到 `输出根目录/文件名/`，同样带 csv 和工程文件。
-想单独精修某一条，用界面的「打开工程」打开它的 json 即可。
+批量模式下每个文件输出到 `输出根目录/文件名/`，默认同样只留 wav。
+想单独精修某一条，加 `--keep-meta` 重跑那一首，用界面的「打开工程」打开它的 json 即可。
 
 ## 切分参数
 
@@ -89,6 +92,7 @@ python wav_slicer.py --auto 录音.wav -o ./切好 --min-silence-ms 250 --max-le
 | 双击 | 播放点中的那一段 |
 | 滚轮 | 以鼠标位置为中心缩放 |
 | Shift + 滚轮 | 左右平移 |
+| 右键拖动 | 左右平移（抓手效果，最顺手） |
 | 空格 | 试听选中段 |
 | Delete | 删除选中段 |
 | Ctrl+Z | 撤销（拖边界、删、合并、拆分均支持） |
@@ -98,14 +102,23 @@ python wav_slicer.py --auto 录音.wav -o ./切好 --min-silence-ms 250 --max-le
 
 ## 输出结构
 
+默认**只输出 wav**，导出后目录里不会留下别的文件，可以直接喂给训练脚本：
+
 ```
 输出目录/原文件名/
     原文件名_0001.wav
     原文件名_0002.wav
     ...
+```
+
+导出前勾上「导出后保留工程文件」，才会额外生成这两个：
+
+```
     segments.csv            序号 / 文件名 / 起止秒 / 时长
     原文件名.segments.json   工程文件（下次接着改）
 ```
+
+改回不勾选再导出一次，旧的 csv 和工程文件会被自动清掉。
 
 输出的采样率、位深、声道数完全保持原样。支持 8 / 16 / 24 / 32 bit，单声道与多声道。
 
@@ -121,6 +134,8 @@ cd tests
 python _selftest_gen.py      # 生成 4 组合成测试音频（不同采样率/位深/声道）
 python _selftest_check.py    # 校验切片规格与源一致、边缘静音正常
 python _selftest_edge.py     # 边界情况：全静音/极短/无停顿/空文件/工程往返
+python _selftest_pan.py      # 右键拖动平移
+python _selftest_cleanup.py  # 导出后遗留文件的清理逻辑
 python _selftest_gui.py      # GUI 冒烟测试（需图形环境）
 python _selftest_perf.py     # 性能测试（10 分钟音频，约 30 秒生成）
 ```
